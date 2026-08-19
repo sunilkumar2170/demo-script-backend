@@ -48,11 +48,11 @@ export async function scrapeUrls(urls: string[]): Promise<ScrapeResult> {
 
         // Strip noise elements in-page before extracting text so we don't
         // have to fight nav/footer boilerplate in the LLM prompt later.
-        await page.evaluate((selectors) => {
-          selectors.forEach((sel) => {
-            document.querySelectorAll(sel).forEach((el) => el.remove());
-          });
-        }, NOISE_SELECTORS);
+      await page.evaluate((selectors: string[]) => {
+  selectors.forEach((sel) => {
+    document.querySelectorAll(sel).forEach((el: Element) => el.remove());
+  });
+}, NOISE_SELECTORS);
 
         const title = await page.title();
         const mainHandle =
