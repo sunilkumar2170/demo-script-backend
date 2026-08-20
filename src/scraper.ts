@@ -1,4 +1,4 @@
-import { chromium, Browser } from "playwright";
+import * as cheerio from "cheerio";
 
 export interface ScrapedPage {
   url: string;
@@ -16,7 +16,6 @@ export interface ScrapeResult {
   failures: ScrapeFailure[];
 }
 
-// Tags that are almost never part of the actual documentation content.
 const NOISE_SELECTORS = [
   "nav",
   "footer",
@@ -31,50 +30,56 @@ const NOISE_SELECTORS = [
   ".cookie-banner",
 ];
 
-/**
- * Scrapes a batch of URLs with a single shared browser instance.
- * Failures are isolated per-URL so one bad page doesn't kill the whole batch.
- */
+const FETCH_TIMEOUT_MS = 15_000;
+
+async function fetchWithTimeout(url: string): Promise<string> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    }
+    return await res.text();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function scrapeUrls(urls: string[]): Promise<ScrapeResult> {
-  const browser: Browser = await chromium.launch({ headless: true });
   const pages: ScrapedPage[] = [];
   const failures: ScrapeFailure[] = [];
 
-  try {
-    for (const url of urls) {
-      const page = await browser.newPage();
-      try {
-        await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+  for (const url of urls) {
+    try {
+      const html = await fetchWithTimeout(url);
+      const $ = cheerio.load(html);
 
-        // Strip noise elements in-page before extracting text so we don't
-        // have to fight nav/footer boilerplate in the LLM prompt later.
-      await page.evaluate((selectors: string[]) => {
-  selectors.forEach((sel) => {
-    document.querySelectorAll(sel).forEach((el: Element) => el.remove());
-  });
-}, NOISE_SELECTORS);
+      NOISE_SELECTORS.forEach((sel) => $(sel).remove());
 
-        const title = await page.title();
-        const mainHandle =
-          (await page.$("main")) ?? (await page.$("article")) ?? (await page.$("body"));
+      const title = $("title").first().text().trim() || url;
+      const mainEl = $("main").length ? $("main") : $("article").length ? $("article") : $("body");
 
-        const cleanText = mainHandle
-          ? (await mainHandle.innerText()).replace(/\n{3,}/g, "\n\n").trim()
-          : "";
+      const cleanText = mainEl
+        .text()
+        .replace(/[ \t]+/g, " ")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
 
-        if (!cleanText) {
-          failures.push({ url, error: "No extractable text content found" });
-        } else {
-          pages.push({ url, title, cleanText });
-        }
-      } catch (err) {
-        failures.push({ url, error: err instanceof Error ? err.message : String(err) });
-      } finally {
-        await page.close();
+      if (!cleanText) {
+        failures.push({ url, error: "No extractable text content found" });
+      } else {
+        pages.push({ url, title, cleanText });
       }
+    } catch (err) {
+      failures.push({ url, error: err instanceof Error ? err.message : String(err) });
     }
-  } finally {
-    await browser.close();
   }
 
   return { pages, failures };
